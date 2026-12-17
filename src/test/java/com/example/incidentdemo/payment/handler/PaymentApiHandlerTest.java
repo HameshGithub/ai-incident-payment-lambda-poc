@@ -1,23 +1,28 @@
 package com.example.incidentdemo.payment.handler;
 
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.read.ListAppender;
+import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPResponse;
 import com.example.incidentdemo.payment.config.BuildInfo;
-import com.example.incidentdemo.payment.model.PaymentResponse;
 import com.example.incidentdemo.payment.service.PaymentService;
 import com.example.incidentdemo.payment.util.JsonSupport;
 import com.example.incidentdemo.payment.validation.PaymentRequestValidator;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.ThreadContext;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.LoggerFactory;
 
 import java.util.Base64;
-import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class PaymentApiHandlerTest {
     private static final BuildInfo BUILD_INFO = new BuildInfo("v1.0.0", "abc123");
@@ -38,18 +44,25 @@ class PaymentApiHandlerTest {
             }
             """;
 
-    private final Logger logger = (Logger) LoggerFactory.getLogger("com.example.incidentdemo.payment.util.StructuredLogger");
-    private final ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+    private final LoggerContext loggerContext = (LoggerContext) LogManager.getContext(false);
+    private final Configuration configuration = loggerContext.getConfiguration();
+    private final LoggerConfig rootLogger = configuration.getRootLogger();
+    private final Level previousLevel = rootLogger.getLevel();
+    private final CaptureAppender logAppender = new CaptureAppender();
 
     @BeforeEach
     void attachLogAppender() {
         logAppender.start();
-        logger.addAppender(logAppender);
+        rootLogger.addAppender(logAppender, Level.ALL, null);
+        rootLogger.setLevel(Level.INFO);
+        loggerContext.updateLoggers();
     }
 
     @AfterEach
     void detachLogAppender() {
-        logger.detachAppender(logAppender);
+        rootLogger.removeAppender(logAppender.getName());
+        rootLogger.setLevel(previousLevel);
+        loggerContext.updateLoggers();
         logAppender.stop();
     }
 
@@ -63,6 +76,31 @@ class PaymentApiHandlerTest {
         assertEquals("ACCEPTED", body.get("status").asText());
         assertEquals("v1.0.0", body.get("version").asText());
         assertEquals("abc123", body.get("commitSha").asText());
+        String logs = logMessages();
+        assertTrue(logs.contains("payment request parsed"));
+        assertTrue(logs.contains("calling PaymentService.process"));
+        assertTrue(logs.contains("processing simulated payment"));
+        assertTrue(logs.contains("returning HTTP response"));
+        String requestLog = recordOfEvent("payment request parsed").message().split("request=", 2)[1];
+        JsonNode requestSummary = JsonSupport.mapper().readTree(requestLog);
+        assertEquals("TX123", requestSummary.path("transactionId").asText());
+        assertTrue(requestSummary.path("customerIdProvided").asBoolean());
+        assertTrue(requestSummary.path("accountNumberProvided").asBoolean());
+        String responseLog = recordOfEvent("response: HTTP response").message().split("body=", 2)[1];
+        JsonNode responseSummary = JsonSupport.mapper().readTree(responseLog);
+        assertEquals("TX123", responseSummary.path("transactionId").asText());
+        assertEquals("ACCEPTED", responseSummary.path("status").asText());
+        assertEquals("v1.0.0", responseSummary.path("version").asText());
+        assertEquals(Level.INFO, levelOfEvent("validating payment request"));
+        assertEquals(Level.INFO, levelOfEvent("payment request validation passed"));
+        assertEquals(PaymentApiHandler.class.getName(), recordOfEvent("payment request parsed").loggerName());
+        assertEquals(PaymentRequestValidator.class.getName(), recordOfEvent("validating payment request").loggerName());
+        assertEquals(PaymentService.class.getName(), recordOfEvent("processing simulated payment").loggerName());
+        assertEquals(Level.INFO, levelOfEvent("payment request parsed"));
+        assertEquals(Level.INFO, levelOfEvent("returning HTTP response"));
+        assertFalse(logs.contains("DEMO-C001"));
+        assertFalse(logs.contains("DEMO-ACCOUNT-001"));
+        assertFalse(logs.contains("DEMO-ORDER-100"));
     }
 
     @Test
@@ -90,9 +128,16 @@ class PaymentApiHandlerTest {
         assertEquals("ValidationException", body.get("exceptionType").asText());
         assertEquals("customerId", body.get("field").asText());
         assertEquals("Validation error: customerId is mandatory", body.get("message").asText());
-        assertTrue(logMessage.contains("\"transactionId\":\"TX123\""));
-        assertTrue(logMessage.contains("\"exceptionType\":\"ValidationException\""));
+        assertEquals("TX123", recordOfEvent("Validation error: customerId is mandatory").transactionId());
+        assertEquals("ValidationException", recordOfEvent("Validation error: customerId is mandatory").exceptionType());
+        assertEquals("customerId", recordOfEvent("Validation error: customerId is mandatory").field());
         assertTrue(logMessage.contains("Validation error: customerId is mandatory"));
+        JsonNode loggedResponse = JsonSupport.mapper().readTree(
+                recordOfEvent("response: HTTP response").message().split("body=", 2)[1]);
+        assertEquals("ValidationException", loggedResponse.path("exceptionType").asText());
+        assertEquals("customerId", loggedResponse.path("field").asText());
+        assertEquals(Level.WARN, levelOfEvent("Validation error: customerId is mandatory"));
+        assertEquals(Level.INFO, levelOfEvent("returning HTTP response"));
         assertFalse(logMessage.contains("SECRET-ACCOUNT"));
         assertFalse(logMessage.contains("DEMO-C001"));
     }
@@ -106,6 +151,7 @@ class PaymentApiHandlerTest {
 
         assertEnvelope(response, 400);
         assertEquals("transactionId", body.get("field").asText());
+        assertFalse(logMessages().contains("\"transactionId\":\" \""));
     }
 
     @Test
@@ -161,6 +207,8 @@ class PaymentApiHandlerTest {
         assertEnvelope(response, 400);
         assertEquals("MalformedRequestException", body.get("exceptionType").asText());
         assertEquals("Malformed JSON request body", body.get("message").asText());
+        assertFalse(logMessages().contains("{broken"));
+        assertTrue(logMessages().contains("\"exceptionType\":\"MalformedRequestException\""));
     }
 
     @Test
@@ -191,7 +239,10 @@ class PaymentApiHandlerTest {
         assertEnvelope(response, 500);
         assertEquals("An unexpected error occurred", body.get("message").asText());
         assertFalse(response.getBody().contains("SECRET-FAILURE-DETAILS"));
-        assertTrue(logMessages().contains("\"exceptionType\":\"IllegalArgumentException\""));
+        assertEquals("IllegalArgumentException", recordOfEvent("unexpected payment processing failure").exceptionType());
+        assertTrue(logMessages().contains("\"exceptionType\":\"InternalServerError\""));
+        assertEquals(Level.ERROR, levelOfEvent("unexpected payment processing failure"));
+        assertEquals(Level.INFO, levelOfEvent("returning HTTP response"));
         assertFalse(logMessages().contains("SECRET-FAILURE-DETAILS"));
     }
 
@@ -205,8 +256,29 @@ class PaymentApiHandlerTest {
         assertEquals("abc123", body.get("commitSha").asText());
     }
 
+    @Test
+    void requestIdIsScopedToTheInvocationAndDoesNotLeak() throws Exception {
+        PaymentApiHandler handler = handler();
+        Context context = mock(Context.class);
+        when(context.getAwsRequestId()).thenReturn("request-123");
+
+        handler.handleRequest(event(VALID_BODY), context);
+        assertEquals("request-123", recordOfEvent("payment request parsed").requestId());
+        assertEquals("request-123", recordOfEvent("validating payment request").requestId());
+        assertEquals("request-123", recordOfEvent("processing simulated payment").requestId());
+        assertEquals("request-123", recordOfEvent("returning HTTP response").requestId());
+        assertEquals("TX123", recordOfEvent("processing simulated payment").transactionId());
+        assertEquals("v1.0.0", recordOfEvent("processing simulated payment").version());
+        assertFalse(ThreadContext.containsKey("AWSRequestId"));
+        assertFalse(ThreadContext.containsKey("transactionId"));
+
+        logAppender.records.clear();
+        handler.handleRequest(event(VALID_BODY), null);
+        assertEquals(null, recordOfEvent("payment request parsed").requestId());
+    }
+
     private PaymentApiHandler handler() {
-        return new PaymentApiHandler(BUILD_INFO, new PaymentRequestValidator());
+        return new PaymentApiHandler(BUILD_INFO, new PaymentRequestValidator(BUILD_INFO));
     }
 
     private APIGatewayV2HTTPEvent event(String body) throws Exception {
@@ -241,17 +313,49 @@ class PaymentApiHandlerTest {
                 """, APIGatewayV2HTTPEvent.class);
     }
 
-    private void assertEnvelope(APIGatewayV2HTTPResponse response, int statusCode) {
+    private void assertEnvelope(APIGatewayV2HTTPResponse response, int statusCode) throws Exception {
         assertEquals(statusCode, response.getStatusCode());
         assertEquals("application/json", response.getHeaders().get("content-type"));
         assertFalse(response.getIsBase64Encoded());
         assertTrue(response.getBody().startsWith("{"));
+        assertTrue(JsonSupport.mapper().readTree(response.getBody()).isObject());
     }
 
     private String logMessages() {
-        List<String> messages = logAppender.list.stream()
-                .map(ILoggingEvent::getFormattedMessage)
-                .toList();
-        return String.join("\n", messages);
+        return logAppender.records.stream()
+                .map(LogRecord::message)
+                .reduce((first, second) -> first + "\n" + second)
+                .orElse("");
+    }
+
+    private Level levelOfEvent(String eventName) {
+        return recordOfEvent(eventName).level();
+    }
+
+    private LogRecord recordOfEvent(String eventName) {
+        return logAppender.records.stream()
+                .filter(record -> record.message().contains(eventName))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static final class CaptureAppender extends AbstractAppender {
+        private final CopyOnWriteArrayList<LogRecord> records = new CopyOnWriteArrayList<>();
+
+        private CaptureAppender() {
+            super("payment-test-capture", null, null, false, Property.EMPTY_ARRAY);
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            records.add(new LogRecord(event.getLevel(), event.getMessage().getFormattedMessage(),
+                    event.getLoggerName(), event.getContextData().getValue("AWSRequestId"),
+                    event.getContextData().getValue("transactionId"), event.getContextData().getValue("exceptionType"),
+                    event.getContextData().getValue("field"), event.getContextData().getValue("version")));
+        }
+    }
+
+    private record LogRecord(Level level, String message, String loggerName, String requestId,
+                             String transactionId, String exceptionType, String field, String version) {
     }
 }

@@ -22,6 +22,8 @@ A valid request returns HTTP 200 and a synthetic `ACCEPTED` response. Validation
 
 API Gateway responses use the proxy envelope (`statusCode`, `headers`, `body`, `isBase64Encoded`). The handler decodes Base64 bodies when the v2 event marks `isBase64Encoded` true.
 
+All response bodies—including success, validation, malformed-request, not-found, and internal-error responses—are serialized as proper JSON with Jackson and returned with `Content-Type: application/json`. The handler does not return Java object string representations or unencoded error text.
+
 ## Build, test, and package
 
 Use JDK 25 and Maven:
@@ -30,6 +32,8 @@ Use JDK 25 and Maven:
 mvn test
 mvn clean verify
 ```
+
+`mvn clean verify` also starts the shaded JAR in a separate JVM and checks INFO lifecycle logging in text and JSON formats. This catches Log4j plugin-discovery problems that tests on the unshaded classpath can miss.
 
 The deployable shaded JAR is `target/ai-incident-payment-lambda-poc-1.0.0.jar`. The Maven build targets Java 25 and fixes the archive timestamp for repeatable builds. AWS currently documents the managed Lambda Java 25 runtime (`java25`, Amazon Linux 2023): [AWS Lambda Java runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-java.html).
 
@@ -128,25 +132,26 @@ Expected: HTTP 200 with a JSON object containing `version` and `commitSha`. Valu
 
 Open **CloudWatch → Logs → Log groups → `/aws/lambda/payment-api-lambda`**, then open the newest log stream and search for a synthetic transaction ID such as `TX123`.
 
-Application log entries are structured JSON and include `service`, `event`, version, commit SHA, transaction ID when available, and validation exception details as applicable. They do not include full request bodies, account numbers, or customer identifiers.
+The handler, validator and service use SLF4J class loggers backed by AWS Lambda's Log4j2 appender configured in `src/main/resources/log4j2.xml`. Lambda request IDs are scoped to each invocation and cleared afterwards. `AWS_LAMBDA_LOG_FORMAT=JSON` selects the Lambda JSON format; otherwise the config defaults to text. `AWS_LAMBDA_LOG_LEVEL` controls the threshold and defaults to `INFO`.
 
-Successful simulated request:
+Each class calls its own logger directly. Invocation logs carry `service`, `version`, `commitSha`, the Lambda request ID, and the transaction ID when available in Log4j's thread context. Validation failures also include `exceptionType` and `field`. In JSON mode the Lambda layout emits these context values as JSON fields; text mode prints the context alongside the message.
 
-```json
-{"service":"payment-service","event":"payment_accepted","version":"v1.0.0","commitSha":"0123456789abcdef","transactionId":"TX124"}
+Request logs include a sanitized JSON summary with the transaction ID and whether fields were provided, not the raw body, account number, customer ID, amount, or reference. Response logs include the HTTP status and an allowlisted JSON body; the transaction ID is sanitized and truncated to 128 characters. Initialization and each request-processing stage log at INFO; validation failures at WARN; unexpected failures at ERROR without exception messages or stack traces. DTO/model classes intentionally do not log values.
+
+Example request and response messages (shown without the surrounding Log4j layout):
+
+```text
+handleEvent: payment request parsed; request={"transactionId":"TX123","customerIdProvided":true,"accountNumberProvided":false,"amountProvided":true,"referenceProvided":true}
+response: HTTP response; statusCode=200; body={"transactionId":"TX123","status":"ACCEPTED","message":"Payment request accepted for simulation","version":"v1.0.0","commitSha":"0123456789abcdef"}
 ```
 
-Validation rejection:
+Example JSON-mode validation event (IDs are illustrative):
 
 ```json
-{"service":"payment-service","event":"payment_rejected","version":"v1.0.0","commitSha":"0123456789abcdef","transactionId":"TX123","exceptionType":"ValidationException","field":"customerId","message":"Validation error: customerId is mandatory"}
+{"timestamp":"2026-01-01T00:00:00.000Z","level":"WARN","message":"validate: Validation error: customerId is mandatory","logger":"com.example.incidentdemo.payment.validation.PaymentRequestValidator","service":"payment-service","version":"v1.0.0","commitSha":"0123456789abcdef","transactionId":"TX123","exceptionType":"ValidationException","field":"customerId","AWSRequestId":"example-request-id"}
 ```
 
-Unexpected internal failure (no exception message or stack trace is included in this application log):
-
-```json
-{"service":"payment-service","event":"internal_error","version":"v1.0.0","commitSha":"0123456789abcdef","transactionId":"TX124","exceptionType":"IllegalStateException"}
-```
+If CloudWatch shows only Lambda START/END/REPORT entries, upload the newly built shaded JAR, verify that the invoked version or alias points to it, and check that Lambda application log filtering and `AWS_LAMBDA_LOG_LEVEL` both permit INFO.
 
 ## v1.0.0 release test plan
 

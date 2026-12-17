@@ -11,10 +11,13 @@ import com.example.incidentdemo.payment.model.PaymentRequest;
 import com.example.incidentdemo.payment.model.PaymentResponse;
 import com.example.incidentdemo.payment.service.PaymentService;
 import com.example.incidentdemo.payment.util.JsonSupport;
-import com.example.incidentdemo.payment.util.StructuredLogger;
 import com.example.incidentdemo.payment.validation.PaymentRequestValidator;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.logging.log4j.CloseableThreadContext;
+import org.apache.logging.log4j.ThreadContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -22,24 +25,30 @@ import java.util.Map;
 import java.util.Objects;
 
 public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, APIGatewayV2HTTPResponse> {
+    private static final Logger logger = LoggerFactory.getLogger(PaymentApiHandler.class);
     private static final Map<String, String> RESPONSE_HEADERS = Map.of("content-type", "application/json");
-    private static final String INTERNAL_ERROR_BODY =
+    private static final ApiError INTERNAL_ERROR =
+            new ApiError(null, "InternalServerError", null, "An unexpected error occurred");
+    private static final String INTERNAL_ERROR_JSON =
             "{\"transactionId\":null,\"exceptionType\":\"InternalServerError\",\"field\":null,\"message\":\"An unexpected error occurred\"}";
 
     private final PaymentRequestValidator validator;
     private final PaymentService paymentService;
     private final BuildInfo buildInfo;
-    private final StructuredLogger structuredLogger;
 
     public PaymentApiHandler() {
-        this(BuildInfo.current(), new PaymentRequestValidator());
+        this(BuildInfo.current());
+    }
+
+    private PaymentApiHandler(BuildInfo buildInfo) {
+        this(buildInfo, new PaymentRequestValidator(buildInfo));
     }
 
     public PaymentApiHandler(BuildInfo buildInfo, PaymentRequestValidator validator) {
         this.buildInfo = Objects.requireNonNull(buildInfo, "buildInfo");
         this.validator = Objects.requireNonNull(validator, "validator");
         this.paymentService = new PaymentService(buildInfo);
-        this.structuredLogger = new StructuredLogger(buildInfo);
+        logger.info("PaymentApiHandler initialized");
     }
 
     public PaymentApiHandler(
@@ -49,36 +58,49 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
         this.buildInfo = Objects.requireNonNull(buildInfo, "buildInfo");
         this.validator = Objects.requireNonNull(validator, "validator");
         this.paymentService = Objects.requireNonNull(paymentService, "paymentService");
-        this.structuredLogger = new StructuredLogger(buildInfo);
+        logger.info("PaymentApiHandler initialized");
     }
 
     @Override
     public APIGatewayV2HTTPResponse handleRequest(APIGatewayV2HTTPEvent event, Context context) {
+        String requestId = context == null ? null : context.getAwsRequestId();
+        try (var ignored = CloseableThreadContext.put("service", "payment-service")
+                .put("version", buildInfo.version())
+                .put("commitSha", buildInfo.commitSha())
+                .putAll(requestId == null ? Map.of() : Map.of("AWSRequestId", requestId))) {
+            logger.info("handleRequest: request received");
+            return handleEvent(event);
+        }
+    }
+
+    private APIGatewayV2HTTPResponse handleEvent(APIGatewayV2HTTPEvent event) {
         if (event == null || event.getRequestContext() == null || event.getRequestContext().getHttp() == null) {
+            logger.warn("handleEvent: invalid API Gateway request");
             return response(400, new ApiError(null, "BadRequestException", null, "Invalid API Gateway request"));
         }
 
         String method = event.getRequestContext().getHttp().getMethod();
         String path = event.getRawPath();
         if ("GET".equalsIgnoreCase(method) && "/internal/version".equals(path)) {
+            logger.info("handleEvent: returning running build information");
             return response(200, buildInfo);
         }
         if (!"POST".equalsIgnoreCase(method) || !"/payments".equals(path)) {
+            logger.warn("handleEvent: route not found");
             return response(404, new ApiError(null, "NotFoundException", null, "Route not found"));
         }
 
         PaymentRequest request;
         try {
+            logger.info("handleEvent: parsing payment request body");
             request = JsonSupport.mapper().readValue(decodeBody(event), PaymentRequest.class);
             if (request == null) {
                 throw new IllegalArgumentException("Request body must be a JSON object");
             }
         } catch (JsonProcessingException | IllegalArgumentException exception) {
-            structuredLogger.requestFailed(
-                    null,
-                    "MalformedRequestException",
-                    null,
-                    "Malformed JSON request body");
+            try (var ignored = CloseableThreadContext.put("exceptionType", "MalformedRequestException")) {
+                logger.warn("handleEvent: Malformed JSON request body");
+            }
             return response(400, new ApiError(
                     null,
                     "MalformedRequestException",
@@ -86,29 +108,44 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
                     "Malformed JSON request body"));
         }
 
-        try {
-            validator.validate(request);
-            PaymentResponse paymentResponse = paymentService.process(request);
-            structuredLogger.requestAccepted(request.transactionId());
-            return response(200, paymentResponse);
-        } catch (ValidationException exception) {
-            structuredLogger.requestFailed(
-                    request.transactionId(),
-                    exception.getClass().getSimpleName(),
-                    exception.getField(),
-                    exception.getMessage());
-            return response(400, new ApiError(
-                    request.transactionId(),
-                    exception.getClass().getSimpleName(),
-                    exception.getField(),
-                    exception.getMessage()));
-        } catch (Exception exception) {
-            structuredLogger.internalError(request.transactionId(), exception.getClass().getSimpleName());
-            return response(500, INTERNAL_ERROR_BODY);
+        String transactionId = request.transactionId();
+        String safeTransactionId = transactionId == null ? "" : transactionId.replaceAll("[\\p{Cntrl}]", "");
+        if (safeTransactionId.length() > 128) {
+            safeTransactionId = safeTransactionId.substring(0, 128);
+        }
+        try (var ignored = CloseableThreadContext.putAll(safeTransactionId.isBlank()
+                ? Map.of() : Map.of("transactionId", safeTransactionId))) {
+            ObjectNode requestLog = JsonSupport.mapper().createObjectNode();
+            requestLog.put("transactionId", safeTransactionId.isBlank() ? null : safeTransactionId);
+            requestLog.put("customerIdProvided", request.customerId() != null && !request.customerId().isBlank());
+            requestLog.put("accountNumberProvided", request.accountNumber() != null && !request.accountNumber().isBlank());
+            requestLog.put("amountProvided", request.amount() != null);
+            requestLog.put("referenceProvided", request.reference() != null && !request.reference().isBlank());
+            logger.info("handleEvent: payment request parsed; request={}", requestLog);
+            try {
+                logger.info("handleEvent: calling PaymentRequestValidator.validate");
+                validator.validate(request);
+                logger.info("handleEvent: calling PaymentService.process");
+                PaymentResponse paymentResponse = paymentService.process(request);
+                logger.info("handleEvent: payment request accepted; status={}", paymentResponse.status());
+                return response(200, paymentResponse);
+            } catch (ValidationException exception) {
+                return response(400, new ApiError(
+                        request.transactionId(),
+                        exception.getClass().getSimpleName(),
+                        exception.getField(),
+                        exception.getMessage()));
+            } catch (Exception exception) {
+                try (var failure = CloseableThreadContext.put("exceptionType", exception.getClass().getSimpleName())) {
+                    logger.error("handleEvent: unexpected payment processing failure");
+                }
+                return response(500, INTERNAL_ERROR);
+            }
         }
     }
 
     private String decodeBody(APIGatewayV2HTTPEvent event) {
+        logger.info("decodeBody: decoding payment request");
         if (event.getBody() == null) {
             throw new IllegalArgumentException("Request body is missing");
         }
@@ -119,15 +156,36 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
     }
 
     private APIGatewayV2HTTPResponse response(int statusCode, Object body) {
+        logger.info("response: serializing HTTP response; statusCode={}", statusCode);
         try {
-            return response(statusCode, JsonSupport.mapper().writeValueAsString(body));
+            String json = JsonSupport.mapper().writeValueAsString(body);
+            ObjectNode responseLog = JsonSupport.mapper().createObjectNode();
+            if (body instanceof PaymentResponse payment) {
+                responseLog.put("transactionId", ThreadContext.get("transactionId"));
+                responseLog.put("status", payment.status());
+                responseLog.put("message", payment.message());
+                responseLog.put("version", payment.version());
+                responseLog.put("commitSha", payment.commitSha());
+            } else if (body instanceof ApiError error) {
+                responseLog.put("transactionId", ThreadContext.get("transactionId"));
+                responseLog.put("exceptionType", error.exceptionType());
+                responseLog.put("field", error.field());
+                responseLog.put("message", error.message());
+            } else if (body instanceof BuildInfo info) {
+                responseLog.put("version", info.version());
+                responseLog.put("commitSha", info.commitSha());
+            }
+            logger.info("response: HTTP response; statusCode={}; body={}", statusCode, responseLog);
+            return response(statusCode, json);
         } catch (JsonProcessingException exception) {
-            structuredLogger.internalError(null, exception.getClass().getSimpleName());
-            return response(500, INTERNAL_ERROR_BODY);
+            logger.error("response: JSON serialization failed; exceptionType={}", exception.getClass().getSimpleName());
+            logger.info("response: HTTP response; statusCode=500; body={}", INTERNAL_ERROR_JSON);
+            return response(500, INTERNAL_ERROR_JSON);
         }
     }
 
     private APIGatewayV2HTTPResponse response(int statusCode, String body) {
+        logger.info("response: returning HTTP response; statusCode={}", statusCode);
         return APIGatewayV2HTTPResponse.builder()
                 .withStatusCode(statusCode)
                 .withHeaders(RESPONSE_HEADERS)
