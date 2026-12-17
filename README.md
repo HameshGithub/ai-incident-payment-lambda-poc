@@ -18,7 +18,7 @@ Handler: `com.example.incidentdemo.payment.handler.PaymentApiHandler`
 | `amount` | Required, positive decimal |
 | `reference` | Optional |
 
-A valid request returns HTTP 200 and a synthetic `ACCEPTED` response. Validation errors and malformed JSON return HTTP 400 with a JSON error containing `transactionId` when available, `exceptionType`, `field` when applicable, and `message`. Unexpected errors return HTTP 500 with a generic safe message. `GET /internal/version` returns the running version and commit SHA.
+A valid request returns HTTP 200 and a synthetic `ACCEPTED` response. Validation errors and malformed JSON return HTTP 400 with a JSON error containing `transactionId` when available, `exceptionType`, `field` when applicable, `message`, `version`, and `commitSha`. Unexpected errors return HTTP 500 with a generic safe message. `GET /internal/version` returns the running version and commit SHA.
 
 API Gateway responses use the proxy envelope (`statusCode`, `headers`, `body`, `isBase64Encoded`). The handler decodes Base64 bodies when the v2 event marks `isBase64Encoded` true.
 
@@ -37,14 +37,20 @@ mvn clean verify
 
 The deployable shaded JAR is `target/ai-incident-payment-lambda-poc-1.0.0.jar`. The Maven build targets Java 25 and fixes the archive timestamp for repeatable builds. AWS currently documents the managed Lambda Java 25 runtime (`java25`, Amazon Linux 2023): [AWS Lambda Java runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-java.html).
 
-Build the artifact with the exact source revision:
+Build only after committing the intended source and checking for unintended changes:
 
 ```bash
+git status --short --untracked-files=all
 git rev-parse HEAD
-mvn clean verify -Dgit.commit.sha="$(git rev-parse HEAD)"
+mvn clean verify
+openssl dgst -sha256 -binary target/ai-incident-payment-lambda-poc-1.0.0.jar | openssl base64 -A
 ```
 
-The JAR manifest contains `Implementation-Version` and `Git-Commit-SHA`. At deployment, set `PAYMENT_API_VERSION=v1.0.0` and `GIT_COMMIT_SHA` to the full source SHA. Environment variables override manifest values; absent values are reported as `unknown`. Record the artifact checksum alongside the release and deployment information.
+Before building, ensure the working tree is clean, including relevant untracked or ignored files that could affect the build. The SHA printed by `git rev-parse HEAD` identifies the checked-out commit, not uncommitted changes. Record that full SHA, the release version, build command, and the JAR checksum together. Do not equate the latest GitHub commit with the deployed source.
+
+Set the Lambda environment variables `APP_VERSION=v1.0.0` and `GIT_COMMIT_SHA` to the recorded full SHA for that exact build. The application reads only these environment variables; a missing or blank value is `unknown`. It cannot verify that manually supplied metadata matches the JAR.
+
+After uploading the recorded JAR, verify its base64 SHA-256 against the deployed function version's `CodeSha256`. For example, with the AWS CLI configured for the correct account and region, use `aws lambda get-function --function-name payment-api-lambda --qualifier <version> --query 'Configuration.CodeSha256' --output text`. Replace `<version>` with the actual published version, or `$LATEST` (quoted in the shell) if that is what is invoked. Compare it with the `openssl` output above, then confirm that the API integration or alias invokes that same version and that its environment variables match the recorded release. A checksum match links the deployment to the recorded artifact; the clean-source build record links the artifact to the commit.
 
 ## AWS Console setup
 
@@ -62,7 +68,7 @@ The steps below create a separate, protected POC endpoint. Do not reuse the `inc
    com.example.incidentdemo.payment.handler.PaymentApiHandler
    ```
 
-6. Under **Configuration → Environment variables**, set `PAYMENT_API_VERSION` to `v1.0.0` and `GIT_COMMIT_SHA` to the full SHA used to build the artifact. Use only synthetic identifiers; never enter credentials or real customer/account data.
+6. Under **Configuration → Environment variables**, set `APP_VERSION` to `v1.0.0` and `GIT_COMMIT_SHA` to the full SHA recorded for the artifact. Use only synthetic identifiers; never enter credentials or real customer/account data.
 
 ### Create a protected HTTP API
 
@@ -126,15 +132,17 @@ Other HTTP 400 cases include missing or blank `transactionId`, missing `customer
 
 `GET {{baseUrl}}/internal/version`
 
-Expected: HTTP 200 with a JSON object containing `version` and `commitSha`. Values come from Lambda environment variables when configured, otherwise the JAR manifest, or `unknown`.
+Expected: HTTP 200 with a JSON object containing `version` and `commitSha`. Values come from the Lambda environment variables, or `unknown` if missing or blank.
 
 ## CloudWatch logs
 
 Open **CloudWatch → Logs → Log groups → `/aws/lambda/payment-api-lambda`**, then open the newest log stream and search for a synthetic transaction ID such as `TX123`.
 
-The handler, validator and service use SLF4J class loggers backed by AWS Lambda's Log4j2 appender configured in `src/main/resources/log4j2.xml`. Lambda request IDs are scoped to each invocation and cleared afterwards. `AWS_LAMBDA_LOG_FORMAT=JSON` selects the Lambda JSON format; otherwise the config defaults to text. `AWS_LAMBDA_LOG_LEVEL` controls the threshold and defaults to `INFO`.
+Invoke a valid request with `transactionId` `TX123`, then find its request, validation, and response entries. Check the `service`, `version`, `commitSha`, and `transactionId` fields against the recorded deployment; in text mode these appear in the context map. Repeat with an invalid customer ID to check a validation failure. Events emitted before a body can be parsed, or for a request without a transaction ID, cannot include that ID.
 
-Each class calls its own logger directly. Invocation logs carry `service`, `version`, `commitSha`, the Lambda request ID, and the transaction ID when available in Log4j's thread context. Validation failures also include `exceptionType` and `field`. In JSON mode the Lambda layout emits these context values as JSON fields; text mode prints the context alongside the message.
+The handler, validator and service use SLF4J class loggers backed by AWS Lambda's Log4j2 appender configured in `src/main/resources/log4j2.xml`. `AWS_LAMBDA_LOG_FORMAT=JSON` selects the Lambda JSON format; otherwise the config defaults to text. `AWS_LAMBDA_LOG_LEVEL` controls the threshold and defaults to `INFO`.
+
+Each class calls its own logger directly. Invocation logs carry `service`, `version`, `commitSha`, and the transaction ID when available in Log4j's thread context. Validation failures also include `exceptionType` and `field`. Application logs omit `AWSRequestId` in both text and JSON formats; Lambda-generated START/END/REPORT entries may still include a request ID.
 
 Request logs include a sanitized JSON summary with the transaction ID and whether fields were provided, not the raw body, account number, customer ID, amount, or reference. Response logs include the HTTP status and an allowlisted JSON body; the transaction ID is sanitized and truncated to 128 characters. Initialization and each request-processing stage log at INFO; validation failures at WARN; unexpected failures at ERROR without exception messages or stack traces. DTO/model classes intentionally do not log values.
 
@@ -142,13 +150,13 @@ Example request and response messages (shown without the surrounding Log4j layou
 
 ```text
 handleEvent: payment request parsed; request={"transactionId":"TX123","customerIdProvided":true,"accountNumberProvided":false,"amountProvided":true,"referenceProvided":true}
-response: HTTP response; statusCode=200; body={"transactionId":"TX123","status":"ACCEPTED","message":"Payment request accepted for simulation","version":"v1.0.0","commitSha":"0123456789abcdef"}
+response: HTTP response; statusCode=200; body={"transactionId":"TX123","status":"ACCEPTED","message":"Payment request accepted for simulation","version":"v1.0.0","commitSha":"<deployed-commit-sha>"}
 ```
 
 Example JSON-mode validation event (IDs are illustrative):
 
 ```json
-{"timestamp":"2026-01-01T00:00:00.000Z","level":"WARN","message":"validate: Validation error: customerId is mandatory","logger":"com.example.incidentdemo.payment.validation.PaymentRequestValidator","service":"payment-service","version":"v1.0.0","commitSha":"0123456789abcdef","transactionId":"TX123","exceptionType":"ValidationException","field":"customerId","AWSRequestId":"example-request-id"}
+{"timestamp":"2026-01-01T00:00:00.000Z","level":"WARN","message":"validate: Validation error: customerId is mandatory","logger":"com.example.incidentdemo.payment.validation.PaymentRequestValidator","service":"payment-service","version":"v1.0.0","commitSha":"<deployed-commit-sha>","transactionId":"TX123","exceptionType":"ValidationException","field":"customerId"}
 ```
 
 If CloudWatch shows only Lambda START/END/REPORT entries, upload the newly built shaded JAR, verify that the invoked version or alias points to it, and check that Lambda application log filtering and `AWS_LAMBDA_LOG_LEVEL` both permit INFO.
@@ -162,10 +170,10 @@ Before creating the release:
 3. Confirm valid requests work both with and without `accountNumber`.
 4. Confirm missing/blank `transactionId` or `customerId`, missing/non-positive `amount`, malformed JSON, and internal errors produce the documented responses.
 5. Confirm logs contain transaction ID and exception details without customer/account values.
-6. Build from the intended source SHA and inspect the shaded JAR manifest and Lambda environment values.
+6. Build from a clean checkout of the intended source SHA and verify the artifact checksum and Lambda environment values.
 7. In a protected test stage, verify both routes, IAM authorization, the running version response, and CloudWatch logs.
 
-Record the full SHA, JAR checksum, and version. Set Lambda `PAYMENT_API_VERSION=v1.0.0` and `GIT_COMMIT_SHA` to the exact source SHA. These values identify the running build but do not alone prove deployment.
+Record the full SHA, JAR checksum, and version. Set Lambda `APP_VERSION=v1.0.0` and `GIT_COMMIT_SHA` to the exact source SHA. These values identify the running build but do not alone prove deployment.
 
 After review, commit and tag this release as `v1.0.0` and create the GitHub Release manually. **Stop at v1.0.0**; do not make `accountNumber` mandatory or implement v1.1.0 before the user confirms that real release.
 
@@ -178,7 +186,7 @@ The following is an example format only. It is not evidence that an AWS deployme
   "_notice": "Illustrative example only. This file is not evidence that any AWS deployment exists.",
   "functionName": "payment-api-lambda",
   "applicationVersion": "v1.0.0",
-  "commitSha": "0123456789abcdef0123456789abcdef01234567",
+  "commitSha": "<deployed-commit-sha>",
   "runtime": "java25",
   "handler": "com.example.incidentdemo.payment.handler.PaymentApiHandler",
   "apiType": "HTTP API",
@@ -195,7 +203,7 @@ The following is an example format only. It is not evidence that an AWS deployme
 ## Source map for future incident analysis
 
 - Validator: `src/main/java/com/example/incidentdemo/payment/validation/PaymentRequestValidator.java`, method `validate`.
-- Release version: Maven project version and JAR manifest `Implementation-Version`, overridable by `PAYMENT_API_VERSION`.
-- Commit SHA: JAR manifest `Git-Commit-SHA`, overridable by `GIT_COMMIT_SHA`.
+- Release version: Lambda environment variable `APP_VERSION`.
+- Commit SHA: Lambda environment variable `GIT_COMMIT_SHA`, recorded from the clean checkout used to build the deployed JAR.
 
 These are source/build/deployment identification points only. This project does not connect to GitHub, Bedrock, or `incident-analysis-lambda`. A GitHub release alone is not proof of deployed code; compare the deployed Lambda's configured/build metadata and running version endpoint against the artifact and source SHA.

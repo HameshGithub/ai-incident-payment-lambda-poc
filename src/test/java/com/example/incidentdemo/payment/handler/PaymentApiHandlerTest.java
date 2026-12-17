@@ -128,6 +128,8 @@ class PaymentApiHandlerTest {
         assertEquals("ValidationException", body.get("exceptionType").asText());
         assertEquals("customerId", body.get("field").asText());
         assertEquals("Validation error: customerId is mandatory", body.get("message").asText());
+        assertEquals("v1.0.0", body.get("version").asText());
+        assertEquals(BUILD_INFO.commitSha(), body.get("commitSha").asText());
         assertEquals("TX123", recordOfEvent("Validation error: customerId is mandatory").transactionId());
         assertEquals("ValidationException", recordOfEvent("Validation error: customerId is mandatory").exceptionType());
         assertEquals("customerId", recordOfEvent("Validation error: customerId is mandatory").field());
@@ -136,6 +138,8 @@ class PaymentApiHandlerTest {
                 recordOfEvent("response: HTTP response").message().split("body=", 2)[1]);
         assertEquals("ValidationException", loggedResponse.path("exceptionType").asText());
         assertEquals("customerId", loggedResponse.path("field").asText());
+        assertEquals("v1.0.0", loggedResponse.path("version").asText());
+        assertEquals(BUILD_INFO.commitSha(), loggedResponse.path("commitSha").asText());
         assertEquals(Level.WARN, levelOfEvent("Validation error: customerId is mandatory"));
         assertEquals(Level.INFO, levelOfEvent("returning HTTP response"));
         assertFalse(logMessage.contains("SECRET-ACCOUNT"));
@@ -257,18 +261,20 @@ class PaymentApiHandlerTest {
     }
 
     @Test
-    void requestIdIsScopedToTheInvocationAndDoesNotLeak() throws Exception {
+    void requestIdIsNotAddedAndTransactionContextDoesNotLeak() throws Exception {
         PaymentApiHandler handler = handler();
         Context context = mock(Context.class);
         when(context.getAwsRequestId()).thenReturn("request-123");
 
         handler.handleRequest(event(VALID_BODY), context);
-        assertEquals("request-123", recordOfEvent("payment request parsed").requestId());
-        assertEquals("request-123", recordOfEvent("validating payment request").requestId());
-        assertEquals("request-123", recordOfEvent("processing simulated payment").requestId());
-        assertEquals("request-123", recordOfEvent("returning HTTP response").requestId());
+        assertEquals(null, recordOfEvent("payment request parsed").requestId());
+        assertEquals(null, recordOfEvent("validating payment request").requestId());
+        assertEquals(null, recordOfEvent("processing simulated payment").requestId());
+        assertEquals(null, recordOfEvent("returning HTTP response").requestId());
         assertEquals("TX123", recordOfEvent("processing simulated payment").transactionId());
         assertEquals("v1.0.0", recordOfEvent("processing simulated payment").version());
+        assertEquals(BUILD_INFO.commitSha(), recordOfEvent("processing simulated payment").commitSha());
+        assertEquals("payment-service", recordOfEvent("processing simulated payment").service());
         assertFalse(ThreadContext.containsKey("AWSRequestId"));
         assertFalse(ThreadContext.containsKey("transactionId"));
 
@@ -351,11 +357,13 @@ class PaymentApiHandlerTest {
             records.add(new LogRecord(event.getLevel(), event.getMessage().getFormattedMessage(),
                     event.getLoggerName(), event.getContextData().getValue("AWSRequestId"),
                     event.getContextData().getValue("transactionId"), event.getContextData().getValue("exceptionType"),
-                    event.getContextData().getValue("field"), event.getContextData().getValue("version")));
+                    event.getContextData().getValue("field"), event.getContextData().getValue("version"),
+                    event.getContextData().getValue("commitSha"), event.getContextData().getValue("service")));
         }
     }
 
     private record LogRecord(Level level, String message, String loggerName, String requestId,
-                             String transactionId, String exceptionType, String field, String version) {
+                             String transactionId, String exceptionType, String field, String version,
+                             String commitSha, String service) {
     }
 }

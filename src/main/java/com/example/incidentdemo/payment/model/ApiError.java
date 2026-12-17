@@ -4,5 +4,7 @@ public record ApiError(
         String transactionId,
         String exceptionType,
         String field,
-        String message) {
+        String message,
+        String version,
+        String commitSha) {
 }

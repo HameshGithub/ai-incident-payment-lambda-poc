@@ -9,23 +9,27 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class BuildInfoTest {
     @Test
     void reportsUnknownWhenMetadataIsNotAvailable() {
-        assertEquals(new BuildInfo("unknown", "unknown"), BuildInfo.from(Map.of(), null, null));
+        assertEquals(new BuildInfo("unknown", "unknown"), BuildInfo.from(Map.of()));
     }
 
     @Test
-    void environmentMetadataOverridesManifestMetadata() {
+    void readsAndTrimsEnvironmentMetadata() {
         BuildInfo buildInfo = BuildInfo.from(
-                Map.of("PAYMENT_API_VERSION", "v1.0.0", "GIT_COMMIT_SHA", "abc123"),
-                "manifest-version",
-                "manifest-sha");
+                Map.of("APP_VERSION", " v1.0.0 ", "GIT_COMMIT_SHA", " test-commit-id "));
 
-        assertEquals(new BuildInfo("v1.0.0", "abc123"), buildInfo);
+        assertEquals(new BuildInfo("v1.0.0", "test-commit-id"), buildInfo);
     }
 
     @Test
-    void manifestMetadataIsUsedWhenEnvironmentIsNotSet() {
+    void blankValuesAndOldVariableAreNotConsideredDeploymentMetadata() {
         assertEquals(
-                new BuildInfo("1.0.0", "def456"),
-                BuildInfo.from(Map.of(), "1.0.0", "def456"));
+                new BuildInfo("unknown", "unknown"),
+                BuildInfo.from(Map.of("APP_VERSION", " ", "GIT_COMMIT_SHA", "", "PAYMENT_API_VERSION", "v1.0.0")));
+    }
+
+    @Test
+    void absentValuesAreHandledIndependently() {
+        assertEquals(new BuildInfo("v1.0.0", "unknown"), BuildInfo.from(Map.of("APP_VERSION", "v1.0.0")));
+        assertEquals(new BuildInfo("unknown", "test-commit-id"), BuildInfo.from(Map.of("GIT_COMMIT_SHA", "test-commit-id")));
     }
 }

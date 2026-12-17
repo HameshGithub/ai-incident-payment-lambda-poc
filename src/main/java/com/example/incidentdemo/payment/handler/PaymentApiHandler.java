@@ -27,10 +27,8 @@ import java.util.Objects;
 public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, APIGatewayV2HTTPResponse> {
     private static final Logger logger = LoggerFactory.getLogger(PaymentApiHandler.class);
     private static final Map<String, String> RESPONSE_HEADERS = Map.of("content-type", "application/json");
-    private static final ApiError INTERNAL_ERROR =
-            new ApiError(null, "InternalServerError", null, "An unexpected error occurred");
     private static final String INTERNAL_ERROR_JSON =
-            "{\"transactionId\":null,\"exceptionType\":\"InternalServerError\",\"field\":null,\"message\":\"An unexpected error occurred\"}";
+            "{\"transactionId\":null,\"exceptionType\":\"InternalServerError\",\"field\":null,\"message\":\"An unexpected error occurred\",\"version\":\"unknown\",\"commitSha\":\"unknown\"}";
 
     private final PaymentRequestValidator validator;
     private final PaymentService paymentService;
@@ -63,11 +61,9 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
 
     @Override
     public APIGatewayV2HTTPResponse handleRequest(APIGatewayV2HTTPEvent event, Context context) {
-        String requestId = context == null ? null : context.getAwsRequestId();
         try (var ignored = CloseableThreadContext.put("service", "payment-service")
                 .put("version", buildInfo.version())
-                .put("commitSha", buildInfo.commitSha())
-                .putAll(requestId == null ? Map.of() : Map.of("AWSRequestId", requestId))) {
+                .put("commitSha", buildInfo.commitSha())) {
             logger.info("handleRequest: request received");
             return handleEvent(event);
         }
@@ -76,7 +72,7 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
     private APIGatewayV2HTTPResponse handleEvent(APIGatewayV2HTTPEvent event) {
         if (event == null || event.getRequestContext() == null || event.getRequestContext().getHttp() == null) {
             logger.warn("handleEvent: invalid API Gateway request");
-            return response(400, new ApiError(null, "BadRequestException", null, "Invalid API Gateway request"));
+            return response(400, error(null, "BadRequestException", null, "Invalid API Gateway request"));
         }
 
         String method = event.getRequestContext().getHttp().getMethod();
@@ -87,7 +83,7 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
         }
         if (!"POST".equalsIgnoreCase(method) || !"/payments".equals(path)) {
             logger.warn("handleEvent: route not found");
-            return response(404, new ApiError(null, "NotFoundException", null, "Route not found"));
+            return response(404, error(null, "NotFoundException", null, "Route not found"));
         }
 
         PaymentRequest request;
@@ -101,7 +97,7 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
             try (var ignored = CloseableThreadContext.put("exceptionType", "MalformedRequestException")) {
                 logger.warn("handleEvent: Malformed JSON request body");
             }
-            return response(400, new ApiError(
+            return response(400, error(
                     null,
                     "MalformedRequestException",
                     null,
@@ -130,7 +126,7 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
                 logger.info("handleEvent: payment request accepted; status={}", paymentResponse.status());
                 return response(200, paymentResponse);
             } catch (ValidationException exception) {
-                return response(400, new ApiError(
+                return response(400, error(
                         request.transactionId(),
                         exception.getClass().getSimpleName(),
                         exception.getField(),
@@ -139,9 +135,13 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
                 try (var failure = CloseableThreadContext.put("exceptionType", exception.getClass().getSimpleName())) {
                     logger.error("handleEvent: unexpected payment processing failure");
                 }
-                return response(500, INTERNAL_ERROR);
+                return response(500, error(null, "InternalServerError", null, "An unexpected error occurred"));
             }
         }
+    }
+
+    private ApiError error(String transactionId, String exceptionType, String field, String message) {
+        return new ApiError(transactionId, exceptionType, field, message, buildInfo.version(), buildInfo.commitSha());
     }
 
     private String decodeBody(APIGatewayV2HTTPEvent event) {
@@ -171,6 +171,8 @@ public class PaymentApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, 
                 responseLog.put("exceptionType", error.exceptionType());
                 responseLog.put("field", error.field());
                 responseLog.put("message", error.message());
+                responseLog.put("version", error.version());
+                responseLog.put("commitSha", error.commitSha());
             } else if (body instanceof BuildInfo info) {
                 responseLog.put("version", info.version());
                 responseLog.put("commitSha", info.commitSha());
