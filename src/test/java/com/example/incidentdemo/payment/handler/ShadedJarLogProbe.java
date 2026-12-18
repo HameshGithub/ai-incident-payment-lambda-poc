@@ -20,7 +20,7 @@ public class ShadedJarLogProbe {
             var response = handler.handleRequest(event, null);
             System.out.println("RESPONSE_STATUS=" + response.getStatusCode());
             System.out.println("SUCCESS_BODY=" + response.getBody());
-            event.setBody("{\"transactionId\":\"TX123\",\"amount\":1}");
+            event.setBody("{\"transactionId\":\"TX123\",\"accountNumber\":\"PRIVATE-ACCOUNT\",\"amount\":1}");
             var invalid = handler.handleRequest(event, null);
             System.out.println("INVALID_STATUS=" + invalid.getStatusCode());
             System.out.println("INVALID_BODY=" + invalid.getBody());

@@ -1,6 +1,6 @@
-# Payment API Lambda POC — v1.0.0
+# Payment API Lambda POC — v1.1.0
 
-This README contains the complete project and operational guide for **v1.0.0**. The application is a standalone Java AWS Lambda for API Gateway HTTP API payload format 2.0. It does not use Spring Boot or an embedded HTTP server, and simulates acceptance only—it does not transfer money, access a database, or call third parties. In this release, `accountNumber` is optional.
+This README contains the complete project and operational guide for **v1.1.0**. The application is a standalone Java AWS Lambda for API Gateway HTTP API payload format 2.0. It does not use Spring Boot or an embedded HTTP server, and simulates acceptance only—it does not transfer money, access a database, or call third parties. In v1.0.0, `accountNumber` was optional; v1.1.0 makes it mandatory.
 
 This sample remains separate from `incident-analysis-lambda`. No analyser code, AWS resources, or infrastructure-as-code are included.
 
@@ -10,11 +10,11 @@ Handler: `com.example.incidentdemo.payment.handler.PaymentApiHandler`
 
 `POST /payments` accepts JSON with:
 
-| Field | Requirement in v1.0.0 |
+| Field | Requirement in v1.1.0 |
 |---|---|
 | `transactionId` | Required, nonblank |
 | `customerId` | Required, nonblank |
-| `accountNumber` | Optional |
+| `accountNumber` | Required, nonblank |
 | `amount` | Required, positive decimal |
 | `reference` | Optional |
 
@@ -35,7 +35,7 @@ mvn clean verify
 
 `mvn clean verify` also starts the shaded JAR in a separate JVM and checks INFO lifecycle logging in text and JSON formats. This catches Log4j plugin-discovery problems that tests on the unshaded classpath can miss.
 
-The deployable shaded JAR is `target/ai-incident-payment-lambda-poc-1.0.0.jar`. The Maven build targets Java 25 and fixes the archive timestamp for repeatable builds. AWS currently documents the managed Lambda Java 25 runtime (`java25`, Amazon Linux 2023): [AWS Lambda Java runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-java.html).
+The deployable shaded JAR is `target/ai-incident-payment-lambda-poc-1.1.0.jar`. The Maven build targets Java 25 and fixes the archive timestamp for repeatable builds. AWS currently documents the managed Lambda Java 25 runtime (`java25`, Amazon Linux 2023): [AWS Lambda Java runtimes](https://docs.aws.amazon.com/lambda/latest/dg/lambda-java.html).
 
 Build only after committing the intended source and checking for unintended changes:
 
@@ -43,12 +43,12 @@ Build only after committing the intended source and checking for unintended chan
 git status --short --untracked-files=all
 git rev-parse HEAD
 mvn clean verify
-openssl dgst -sha256 -binary target/ai-incident-payment-lambda-poc-1.0.0.jar | openssl base64 -A
+openssl dgst -sha256 -binary target/ai-incident-payment-lambda-poc-1.1.0.jar | openssl base64 -A
 ```
 
 Before building, ensure the working tree is clean, including relevant untracked or ignored files that could affect the build. The SHA printed by `git rev-parse HEAD` identifies the checked-out commit, not uncommitted changes. Record that full SHA, the release version, build command, and the JAR checksum together. Do not equate the latest GitHub commit with the deployed source.
 
-Set the Lambda environment variables `APP_VERSION=v1.0.0` and `GIT_COMMIT_SHA` to the recorded full SHA for that exact build. The application reads only these environment variables; a missing or blank value is `unknown`. It cannot verify that manually supplied metadata matches the JAR.
+Set the Lambda environment variables `APP_VERSION=v1.1.0` and `GIT_COMMIT_SHA` to the recorded full SHA for that exact build. The application reads only these environment variables; a missing or blank value is `unknown`. It cannot verify that manually supplied metadata matches the JAR.
 
 After uploading the recorded JAR, verify its base64 SHA-256 against the deployed function version's `CodeSha256`. For example, with the AWS CLI configured for the correct account and region, use `aws lambda get-function --function-name payment-api-lambda --qualifier <version> --query 'Configuration.CodeSha256' --output text`. Replace `<version>` with the actual published version, or `$LATEST` (quoted in the shell) if that is what is invoked. Compare it with the `openssl` output above, then confirm that the API integration or alias invokes that same version and that its environment variables match the recorded release. A checksum match links the deployment to the recorded artifact; the clean-source build record links the artifact to the commit.
 
@@ -61,14 +61,14 @@ The steps below create a separate, protected POC endpoint. Do not reuse the `inc
 1. In AWS Console, go to **Lambda → Create function → Author from scratch**.
 2. Set function name to `payment-api-lambda` and runtime to **Java 25**.
 3. Create a new execution role dedicated to this function. Grant CloudWatch Logs permissions, typically through `AWSLambdaBasicExecutionRole`. Do not add broad administrative or payment permissions.
-4. Upload `target/ai-incident-payment-lambda-poc-1.0.0.jar` under **Code → Upload from → .zip or .jar file**.
+4. Upload `target/ai-incident-payment-lambda-poc-1.1.0.jar` under **Code → Upload from → .zip or .jar file**.
 5. Under **Runtime settings → Edit**, set the handler:
 
    ```text
    com.example.incidentdemo.payment.handler.PaymentApiHandler
    ```
 
-6. Under **Configuration → Environment variables**, set `APP_VERSION` to `v1.0.0` and `GIT_COMMIT_SHA` to the full SHA recorded for the artifact. Use only synthetic identifiers; never enter credentials or real customer/account data.
+6. Under **Configuration → Environment variables**, set `APP_VERSION` to `v1.1.0` and `GIT_COMMIT_SHA` to the full SHA recorded for the artifact. Use only synthetic identifiers; never enter credentials or real customer/account data.
 
 ### Create a protected HTTP API
 
@@ -99,7 +99,7 @@ Use the stage invoke URL as `{{baseUrl}}`. For each request, set `Content-Type: 
 
 Expected: HTTP 200 with `status: "ACCEPTED"`, transaction ID, version, and commit SHA. This is only a simulation.
 
-#### Successful v1.0.0 request without account number
+#### Missing account number in v1.1.0
 
 `POST {{baseUrl}}/payments`
 
@@ -112,7 +112,7 @@ Expected: HTTP 200 with `status: "ACCEPTED"`, transaction ID, version, and commi
 }
 ```
 
-Expected in v1.0.0: HTTP 200. This request is valid because `accountNumber` is optional.
+Expected in v1.1.0: HTTP 400 with `field: "accountNumber"` and `message: "Validation error: accountNumber is mandatory"`. v1.0.0 accepted this payload because `accountNumber` was optional; v1.0.0 source and tags are not changed.
 
 #### Validation failure
 
@@ -150,32 +150,32 @@ Example request and response messages (shown without the surrounding Log4j layou
 
 ```text
 handleEvent: payment request parsed; request={"transactionId":"TX123","customerIdProvided":true,"accountNumberProvided":false,"amountProvided":true,"referenceProvided":true}
-response: HTTP response; statusCode=200; body={"transactionId":"TX123","status":"ACCEPTED","message":"Payment request accepted for simulation","version":"v1.0.0","commitSha":"<deployed-commit-sha>"}
+response: HTTP response; statusCode=200; body={"transactionId":"TX123","status":"ACCEPTED","message":"Payment request accepted for simulation","version":"v1.1.0","commitSha":"<deployed-commit-sha>"}
 ```
 
 Example JSON-mode validation event (IDs are illustrative):
 
 ```json
-{"timestamp":"2026-01-01T00:00:00.000Z","level":"WARN","message":"validate: Validation error: customerId is mandatory","logger":"com.example.incidentdemo.payment.validation.PaymentRequestValidator","service":"payment-service","version":"v1.0.0","commitSha":"<deployed-commit-sha>","transactionId":"TX123","exceptionType":"ValidationException","field":"customerId"}
+{"timestamp":"2026-01-01T00:00:00.000Z","level":"WARN","message":"validate: Validation error: customerId is mandatory","logger":"com.example.incidentdemo.payment.validation.PaymentRequestValidator","service":"payment-service","version":"v1.1.0","commitSha":"<deployed-commit-sha>","transactionId":"TX123","exceptionType":"ValidationException","field":"customerId"}
 ```
 
 If CloudWatch shows only Lambda START/END/REPORT entries, upload the newly built shaded JAR, verify that the invoked version or alias points to it, and check that Lambda application log filtering and `AWS_LAMBDA_LOG_LEVEL` both permit INFO.
 
-## v1.0.0 release test plan
+## v1.1.0 release test plan
 
 Before creating the release:
 
 1. Run `mvn clean verify` using JDK 25.
 2. Confirm tests cover API Gateway HTTP API v2.0 event JSON and the proxy response envelope.
-3. Confirm valid requests work both with and without `accountNumber`.
+3. Confirm valid requests require a nonblank `accountNumber`.
 4. Confirm missing/blank `transactionId` or `customerId`, missing/non-positive `amount`, malformed JSON, and internal errors produce the documented responses.
 5. Confirm logs contain transaction ID and exception details without customer/account values.
 6. Build from a clean checkout of the intended source SHA and verify the artifact checksum and Lambda environment values.
 7. In a protected test stage, verify both routes, IAM authorization, the running version response, and CloudWatch logs.
 
-Record the full SHA, JAR checksum, and version. Set Lambda `APP_VERSION=v1.0.0` and `GIT_COMMIT_SHA` to the exact source SHA. These values identify the running build but do not alone prove deployment.
+Record the full SHA, JAR checksum, and version. Set Lambda `APP_VERSION=v1.1.0` and `GIT_COMMIT_SHA` to the exact source SHA. These values identify the running build but do not alone prove deployment.
 
-After review, commit and tag this release as `v1.0.0` and create the GitHub Release manually. **Stop at v1.0.0**; do not make `accountNumber` mandatory or implement v1.1.0 before the user confirms that real release.
+After review, commit the v1.1.0 implementation, build and deploy the matching JAR, and verify it before any tag or GitHub release.
 
 ## Illustrative deployment manifest
 
@@ -185,7 +185,7 @@ The following is an example format only. It is not evidence that an AWS deployme
 {
   "_notice": "Illustrative example only. This file is not evidence that any AWS deployment exists.",
   "functionName": "payment-api-lambda",
-  "applicationVersion": "v1.0.0",
+  "applicationVersion": "v1.1.0",
   "commitSha": "<deployed-commit-sha>",
   "runtime": "java25",
   "handler": "com.example.incidentdemo.payment.handler.PaymentApiHandler",
