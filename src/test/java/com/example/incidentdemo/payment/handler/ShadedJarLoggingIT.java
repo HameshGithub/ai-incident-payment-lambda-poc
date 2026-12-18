@@ -23,7 +23,7 @@ class ShadedJarLoggingIT {
 
     private void assertLogging(String format, boolean metadataSupplied) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        String classPath = Path.of("target", "ai-incident-payment-lambda-poc-1.0.0.jar")
+        String classPath = Path.of("target", "ai-incident-payment-lambda-poc-1.1.0.jar")
                 + File.pathSeparator + Path.of("target", "test-classes");
         ProcessBuilder builder = new ProcessBuilder(java, "-cp", classPath, ShadedJarLogProbe.class.getName())
                 .redirectErrorStream(true);
@@ -32,7 +32,7 @@ class ShadedJarLoggingIT {
         builder.environment().remove("APP_VERSION");
         builder.environment().remove("GIT_COMMIT_SHA");
         if (metadataSupplied) {
-            builder.environment().put("APP_VERSION", "v1.0.0");
+            builder.environment().put("APP_VERSION", "v1.1.0");
             builder.environment().put("GIT_COMMIT_SHA", "test-commit-id");
         }
         Process process = builder.start();
@@ -41,7 +41,7 @@ class ShadedJarLoggingIT {
         assertTrue(output.contains("RESPONSE_STATUS=200"), output);
         assertTrue(output.contains("INVALID_STATUS=400"), output);
         ObjectMapper mapper = new ObjectMapper();
-        String expectedVersion = metadataSupplied ? "v1.0.0" : "unknown";
+        String expectedVersion = metadataSupplied ? "v1.1.0" : "unknown";
         String expectedCommit = metadataSupplied ? "test-commit-id" : "unknown";
         for (String prefix : new String[]{"SUCCESS_BODY=", "INVALID_BODY="}) {
             String body = output.lines().filter(line -> line.startsWith(prefix)).findFirst().orElseThrow();

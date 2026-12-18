@@ -6,7 +6,7 @@
 
     <groupId>com.example.incidentdemo</groupId>
     <artifactId>ai-incident-payment-lambda-poc</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <name>AI Incident Payment Lambda POC</name>
     <description>Standalone synthetic payment API Lambda for incident-analysis testing</description>
 

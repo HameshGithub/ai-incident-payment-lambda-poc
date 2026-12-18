@@ -33,7 +33,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class PaymentApiHandlerTest {
-    private static final BuildInfo BUILD_INFO = new BuildInfo("v1.0.0", "abc123");
+    private static final BuildInfo BUILD_INFO = new BuildInfo("v1.1.0", "abc123");
     private static final String VALID_BODY = """
             {
               "transactionId": "TX123",
@@ -74,7 +74,7 @@ class PaymentApiHandlerTest {
         assertEnvelope(response, 200);
         assertEquals("TX123", body.get("transactionId").asText());
         assertEquals("ACCEPTED", body.get("status").asText());
-        assertEquals("v1.0.0", body.get("version").asText());
+        assertEquals("v1.1.0", body.get("version").asText());
         assertEquals("abc123", body.get("commitSha").asText());
         String logs = logMessages();
         assertTrue(logs.contains("payment request parsed"));
@@ -90,7 +90,7 @@ class PaymentApiHandlerTest {
         JsonNode responseSummary = JsonSupport.mapper().readTree(responseLog);
         assertEquals("TX123", responseSummary.path("transactionId").asText());
         assertEquals("ACCEPTED", responseSummary.path("status").asText());
-        assertEquals("v1.0.0", responseSummary.path("version").asText());
+        assertEquals("v1.1.0", responseSummary.path("version").asText());
         assertEquals(Level.INFO, levelOfEvent("validating payment request"));
         assertEquals(Level.INFO, levelOfEvent("payment request validation passed"));
         assertEquals(PaymentApiHandler.class.getName(), recordOfEvent("payment request parsed").loggerName());
@@ -104,15 +104,76 @@ class PaymentApiHandlerTest {
     }
 
     @Test
-    void missingAccountNumberIsValidInV100() throws Exception {
+    void missingAccountNumberReturnsStructuredValidationError() throws Exception {
         APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
                 {"transactionId":"TX124","customerId":"DEMO-C001","amount":100.00}
                 """), null);
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
-        assertEnvelope(response, 200);
+        assertEnvelope(response, 400);
         assertEquals("TX124", body.get("transactionId").asText());
-        assertEquals("ACCEPTED", body.get("status").asText());
+        assertEquals("ValidationException", body.get("exceptionType").asText());
+        assertEquals("accountNumber", body.get("field").asText());
+        assertEquals("Validation error: accountNumber is mandatory", body.get("message").asText());
+        assertEquals("v1.1.0", body.get("version").asText());
+        assertEquals(BUILD_INFO.commitSha(), body.get("commitSha").asText());
+        assertFalse(logMessages().contains("DEMO-ACCOUNT-001"));
+    }
+
+    @Test
+    void nullAccountNumberReturnsStructuredValidationError() throws Exception {
+        APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
+                {"transactionId":"TX129","customerId":"DEMO-C001","accountNumber":null,"amount":100.00}
+                """), null);
+        JsonNode body = JsonSupport.mapper().readTree(response.getBody());
+
+        assertEnvelope(response, 400);
+        assertEquals("accountNumber", body.get("field").asText());
+        assertEquals("Validation error: accountNumber is mandatory", body.get("message").asText());
+    }
+
+    @Test
+    void emptyAccountNumberReturnsStructuredValidationError() throws Exception {
+        APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
+                {"transactionId":"TX130","customerId":"DEMO-C001","accountNumber":"","amount":100.00}
+                """), null);
+        JsonNode body = JsonSupport.mapper().readTree(response.getBody());
+
+        assertEnvelope(response, 400);
+        assertEquals("accountNumber", body.get("field").asText());
+        assertEquals("Validation error: accountNumber is mandatory", body.get("message").asText());
+    }
+
+    @Test
+    void whitespaceAccountNumberReturnsStructuredValidationError() throws Exception {
+        APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
+                {"transactionId":"TX131","customerId":"DEMO-C001","accountNumber":"   ","amount":100.00}
+                """), null);
+        JsonNode body = JsonSupport.mapper().readTree(response.getBody());
+
+        assertEnvelope(response, 400);
+        assertEquals("accountNumber", body.get("field").asText());
+        assertEquals("Validation error: accountNumber is mandatory", body.get("message").asText());
+        assertFalse(logMessages().contains("   "));
+    }
+
+    @Test
+    void unknownMetadataIsReturnedWithoutFabricatedValues() throws Exception {
+        PaymentApiHandler unknownHandler = new PaymentApiHandler(
+                BuildInfo.from(java.util.Map.of()),
+                new PaymentRequestValidator(BuildInfo.from(java.util.Map.of())));
+
+        APIGatewayV2HTTPResponse success = unknownHandler.handleRequest(event(VALID_BODY), null);
+        JsonNode successBody = JsonSupport.mapper().readTree(success.getBody());
+        assertEquals("unknown", successBody.get("version").asText());
+        assertEquals("unknown", successBody.get("commitSha").asText());
+
+        APIGatewayV2HTTPResponse failure = unknownHandler.handleRequest(event("""
+                {"transactionId":"TX132","customerId":"DEMO-C001","amount":100.00}
+                """), null);
+        JsonNode failureBody = JsonSupport.mapper().readTree(failure.getBody());
+        assertEquals("unknown", failureBody.get("version").asText());
+        assertEquals("unknown", failureBody.get("commitSha").asText());
     }
 
     @Test
@@ -128,7 +189,7 @@ class PaymentApiHandlerTest {
         assertEquals("ValidationException", body.get("exceptionType").asText());
         assertEquals("customerId", body.get("field").asText());
         assertEquals("Validation error: customerId is mandatory", body.get("message").asText());
-        assertEquals("v1.0.0", body.get("version").asText());
+        assertEquals("v1.1.0", body.get("version").asText());
         assertEquals(BUILD_INFO.commitSha(), body.get("commitSha").asText());
         assertEquals("TX123", recordOfEvent("Validation error: customerId is mandatory").transactionId());
         assertEquals("ValidationException", recordOfEvent("Validation error: customerId is mandatory").exceptionType());
@@ -138,7 +199,7 @@ class PaymentApiHandlerTest {
                 recordOfEvent("response: HTTP response").message().split("body=", 2)[1]);
         assertEquals("ValidationException", loggedResponse.path("exceptionType").asText());
         assertEquals("customerId", loggedResponse.path("field").asText());
-        assertEquals("v1.0.0", loggedResponse.path("version").asText());
+        assertEquals("v1.1.0", loggedResponse.path("version").asText());
         assertEquals(BUILD_INFO.commitSha(), loggedResponse.path("commitSha").asText());
         assertEquals(Level.WARN, levelOfEvent("Validation error: customerId is mandatory"));
         assertEquals(Level.INFO, levelOfEvent("returning HTTP response"));
@@ -149,7 +210,7 @@ class PaymentApiHandlerTest {
     @Test
     void missingTransactionIdReturnsValidationError() throws Exception {
         APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
-                {"customerId":"DEMO-C001","amount":100.00}
+                {"customerId":"DEMO-C001","accountNumber":"DEMO-ACCOUNT-001","amount":100.00}
                 """), null);
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
@@ -161,7 +222,7 @@ class PaymentApiHandlerTest {
     @Test
     void blankTransactionIdReturnsValidationError() throws Exception {
         APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
-                {"transactionId":" ","customerId":"DEMO-C001","amount":100.00}
+                {"transactionId":" ","customerId":"DEMO-C001","accountNumber":"DEMO-ACCOUNT-001","amount":100.00}
                 """), null);
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
@@ -172,7 +233,7 @@ class PaymentApiHandlerTest {
     @Test
     void missingCustomerIdReturnsValidationError() throws Exception {
         APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
-                {"transactionId":"TX128","amount":100.00}
+                {"transactionId":"TX128","accountNumber":"DEMO-ACCOUNT-001","amount":100.00}
                 """), null);
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
@@ -183,7 +244,7 @@ class PaymentApiHandlerTest {
     @Test
     void missingAmountReturnsValidationError() throws Exception {
         APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
-                {"transactionId":"TX125","customerId":"DEMO-C001"}
+                {"transactionId":"TX125","customerId":"DEMO-C001","accountNumber":"DEMO-ACCOUNT-001"}
                 """), null);
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
@@ -194,7 +255,7 @@ class PaymentApiHandlerTest {
     @Test
     void nonPositiveAmountReturnsValidationError() throws Exception {
         APIGatewayV2HTTPResponse response = handler().handleRequest(event("""
-                {"transactionId":"TX126","customerId":"DEMO-C001","amount":0}
+                {"transactionId":"TX126","customerId":"DEMO-C001","accountNumber":"DEMO-ACCOUNT-001","amount":0}
                 """), null);
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
@@ -225,7 +286,7 @@ class PaymentApiHandlerTest {
     @Test
     void base64EncodedV2BodyIsDecoded() throws Exception {
         String encodedBody = Base64.getEncoder().encodeToString(
-                "{\"transactionId\":\"TX127\",\"customerId\":\"DEMO-C001\",\"amount\":5}".getBytes());
+                "{\"transactionId\":\"TX127\",\"customerId\":\"DEMO-C001\",\"accountNumber\":\"DEMO-ACCOUNT-001\",\"amount\":5}".getBytes());
         APIGatewayV2HTTPResponse response = handler().handleRequest(event(encodedBody, true), null);
 
         assertEnvelope(response, 200);
@@ -256,7 +317,7 @@ class PaymentApiHandlerTest {
         JsonNode body = JsonSupport.mapper().readTree(response.getBody());
 
         assertEnvelope(response, 200);
-        assertEquals("v1.0.0", body.get("version").asText());
+        assertEquals("v1.1.0", body.get("version").asText());
         assertEquals("abc123", body.get("commitSha").asText());
     }
 
@@ -272,7 +333,7 @@ class PaymentApiHandlerTest {
         assertEquals(null, recordOfEvent("processing simulated payment").requestId());
         assertEquals(null, recordOfEvent("returning HTTP response").requestId());
         assertEquals("TX123", recordOfEvent("processing simulated payment").transactionId());
-        assertEquals("v1.0.0", recordOfEvent("processing simulated payment").version());
+        assertEquals("v1.1.0", recordOfEvent("processing simulated payment").version());
         assertEquals(BUILD_INFO.commitSha(), recordOfEvent("processing simulated payment").commitSha());
         assertEquals("payment-service", recordOfEvent("processing simulated payment").service());
         assertFalse(ThreadContext.containsKey("AWSRequestId"));

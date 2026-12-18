@@ -30,6 +30,9 @@ public class PaymentRequestValidator {
             if (request.customerId() == null || request.customerId().isBlank()) {
                 throw mandatory("customerId");
             }
+            if (request.accountNumber() == null || request.accountNumber().isBlank()) {
+                throw mandatory("accountNumber");
+            }
             if (request.amount() == null) {
                 throw mandatory("amount");
             }
